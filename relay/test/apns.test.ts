@@ -4,7 +4,7 @@ import { deliveryPolicy } from '../src/policy';
 import { device, installKey, notification, progress } from './fixtures';
 import { sha256 } from '../src/contract';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 async function signingPair() {
   const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
@@ -85,6 +85,28 @@ it.each([
   const { sender } = await signingPair();
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ reason }, { status }));
   expect(await sender.send(activityPush(progress, device, 'token', '5', 1))).toBe(expected);
+});
+
+// A timer left pending after the send keeps the Durable Object awake, and billed, until it fires.
+it('leaves no timer pending once APNs has answered', async () => {
+  const { sender } = await signingPair();
+  vi.useFakeTimers();
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
+  expect(await sender.send(activityPush(progress, device, 'token', '5', 1))).toBe('sent');
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('gives up on a send APNs has not answered within five seconds', async () => {
+  const { sender } = await signingPair();
+  vi.useFakeTimers();
+  vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+  }));
+  const result = sender.send(activityPush(progress, device, 'token', '5', 1));
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(vi.getTimerCount()).toBe(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await result).toBe('retry');
 });
 
 it('shares one JWT when devices request authorization concurrently', async () => {
