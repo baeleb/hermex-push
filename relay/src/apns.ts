@@ -38,10 +38,13 @@ export class ApnsSender {
   }
 
   async send(push: Push): Promise<SendResult> {
+    // Not AbortSignal.timeout: workerd never cancels its timer, and a pending timer keeps the Durable Object billed for the full five seconds.
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), 5000);
     try {
       const response = await fetch(`https://${push.environment === 'sandbox' ? 'api.sandbox.push.apple.com' : 'api.push.apple.com'}/3/device/${push.token}`, {
         // workerd rejects redirect: 'error'; 'manual' never follows and a 3xx falls through to 'rejected'.
-        method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(5000),
+        method: 'POST', redirect: 'manual', signal: deadline.signal,
         headers: {
           authorization: `bearer ${await this.authorization()}`, 'content-type': 'application/json',
           'apns-topic': push.topic, 'apns-push-type': push.type, 'apns-priority': push.priority,
@@ -58,6 +61,8 @@ export class ApnsSender {
     } catch {
       // Do not log exceptions: fetch errors may embed tokens or credential-bearing URLs.
       return 'retry';
+    } finally {
+      clearTimeout(timer);
     }
   }
 }
